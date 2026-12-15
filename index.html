@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+  <title>定德佛堂活動報名</title>
+
+  <!-- PWA 設定 -->
+  <link rel="manifest" href="./manifest.json"/>
+  <meta name="theme-color" content="#B85D19"/>
+  <meta name="mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
+  <meta name="apple-mobile-web-app-title" content="定德活動報名"/>
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png"/>
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png"/>
+
+  <link rel="stylesheet" href="./styles.css"/>
+</head>
+<body>
+  <div id="app">
+    <header id="top-bar" class="top-bar hidden"></header>
+    <main id="main-content" class="main-content"></main>
+    <nav id="bottom-nav" class="bottom-nav hidden" aria-label="主要導覽"></nav>
+  </div>
+
+  <!-- 通用彈窗容器 -->
+  <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- 提示訊息 Toast -->
+  <div id="toast-root" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
