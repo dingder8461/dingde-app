@@ -323,6 +323,118 @@ html, body {
 .tag.closed { background: var(--purple-soft); color: var(--purple); }
 .tag.registered { background: #1B5E20; color: #fff; }
 .tag.survey { background: #E3F2FD; color: #1565C0; }
+.tag.today { background: #FFEBEE; color: #C62828; border: 1px solid #FFCDD2; }
+.tag.tomorrow { background: #FFF3E0; color: #E65100; border: 1px solid #FFE0B2; }
+.tag.soon { background: #FFF8E1; color: #B26A00; border: 1px solid #FFECB3; }
+.tag.cal-badge { background: #E0F2F1; color: #00695C; }
+
+.card-calendar {
+  border-color: #B2DFDB;
+  background: linear-gradient(180deg, #F4FBF9 0%, #FFFFFF 36%);
+}
+
+.card-cal-item {
+  border-left: 5px solid #00897B;
+}
+
+.card-cal-item.is-joined {
+  border-left-color: var(--green);
+  background: linear-gradient(180deg, #F7FCF7 0%, #FFFFFF 40%);
+}
+
+.btn.teal {
+  background: #00796B;
+  box-shadow: 0 3px 10px rgba(0, 121, 107, 0.22);
+}
+
+.btn.outline-teal {
+  background: #fff;
+  color: #00695C;
+  border: 2px solid #80CBC4;
+  box-shadow: none;
+}
+
+/* ===== 行事曆篩選與搜尋 ===== */
+.cal-toolbar {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow);
+}
+
+.filter-pills {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 0 2px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.filter-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.pill-btn {
+  flex: 0 0 auto;
+  border: 2px solid var(--border-strong);
+  background: #fff;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pill-btn.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.cal-sub-links {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.cal-sub-links a {
+  font-size: 14px;
+  color: var(--primary-dark);
+  background: var(--primary-soft);
+  padding: 6px 12px;
+  border-radius: 999px;
+  text-decoration: none;
+  font-weight: 700;
+}
+
+.modal-scroll-list {
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  margin: 10px 0;
+  background: var(--bg);
+}
+
+.participant-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 16px;
+}
+
+.participant-row:last-child {
+  border-bottom: 0;
+}
 
 /* ===== 按鈕系統（大字體、手指友善） ===== */
 .btn {

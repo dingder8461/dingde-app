@@ -8,7 +8,7 @@
 
   const state = {
     userName: (localStorage.getItem(STORAGE_KEY_NAME) || '').trim(),
-    view: 'home', // 'onboarding' | 'home' | 'catalog' | 'signup' | 'list' | 'agenda'
+    view: 'home', // 'onboarding' | 'home' | 'catalog' | 'calendar' | 'signup' | 'list' | 'agenda'
     selectedEventId: '',
     signupMode: 'self', // 'self' | 'proxy'
     signupResult: null,
@@ -17,7 +17,16 @@
     submitting: false,
     error: '',
     myEvents: [],
+    myCalendarEvents: [],
     events: [],
+    calendarItems: [],
+    calendarLoaded: false,
+    calendarLoading: false,
+    calendarError: '',
+    calendarMonthFilter: 'ALL',
+    calendarSearch: '',
+    calendarEmbedUrl: '',
+    calendarIcsUrl: '',
     links: [],
     baseUrl: API_URL,
     listCache: {},   // eventId -> api=list response
@@ -146,14 +155,44 @@
         user_name: state.userName
       });
       state.myEvents = Array.isArray(data.my_events) ? data.my_events : [];
+      state.myCalendarEvents = Array.isArray(data.my_calendar_events) ? data.my_calendar_events : [];
       state.events = Array.isArray(data.events) ? data.events : [];
       state.links = Array.isArray(data.links) ? data.links : [];
+      if (data.calendar_embed_url) state.calendarEmbedUrl = data.calendar_embed_url;
+      if (data.calendar_ics_url) state.calendarIcsUrl = data.calendar_ics_url;
       if (data.base_url) state.baseUrl = data.base_url;
       state.error = '';
     } catch (err) {
       state.error = err.message || String(err);
     } finally {
       state.loading = false;
+      render();
+    }
+  }
+
+  async function loadCalendarData(force, nocache) {
+    if (!force && state.calendarLoaded && state.calendarItems.length > 0) {
+      render();
+      return;
+    }
+    state.calendarLoading = true;
+    state.calendarError = '';
+    render();
+    try {
+      const data = await apiGet({
+        api: 'calendar',
+        user_name: state.userName,
+        days: '90',
+        nocache: nocache ? '1' : '0'
+      });
+      state.calendarItems = Array.isArray(data.items) ? data.items : [];
+      state.calendarLoaded = true;
+      if (data.calendar_embed_url) state.calendarEmbedUrl = data.calendar_embed_url;
+      if (data.calendar_ics_url) state.calendarIcsUrl = data.calendar_ics_url;
+    } catch (err) {
+      state.calendarError = err.message || String(err);
+    } finally {
+      state.calendarLoading = false;
       render();
     }
   }
@@ -215,6 +254,8 @@
       loadListData(state.selectedEventId, !!o.force);
     } else if (view === 'agenda' && state.selectedEventId) {
       loadAgendaData(state.selectedEventId, !!o.force);
+    } else if (view === 'calendar') {
+      loadCalendarData(!!o.force, !!o.nocache);
     }
   }
 
@@ -254,9 +295,415 @@
     document.getElementById('modal-cancel-btn').onclick = closeModal;
     document.getElementById('modal-save-name-btn').onclick = async () => {
       if (!saveUserName(input.value)) return;
+      state.calendarLoaded = false;
       closeModal();
       showToast('已切換為：' + state.userName);
       await loadBootstrap(false);
+      if (state.view === 'calendar') await loadCalendarData(true, false);
+    };
+  }
+
+  /* ========================
+   * 倒數提醒 & 手機日曆鬧鐘 (.ics / Google)
+   * ======================== */
+  function getCountdownTagHtml(startTs, endTs) {
+    if (!startTs) return '';
+    const now = Date.now();
+    if (endTs && now >= startTs && now <= endTs) {
+      return '<span class="tag today">🔴 進行中</span>';
+    }
+    const nowD = new Date();
+    const todayStart = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate()).getTime();
+    const startD = new Date(startTs);
+    const evDayStart = new Date(startD.getFullYear(), startD.getMonth(), startD.getDate()).getTime();
+    const diffDays = Math.round((evDayStart - todayStart) / 86400000);
+
+    if (diffDays <= 0) return '<span class="tag today">🔴 今天</span>';
+    if (diffDays === 1) return '<span class="tag tomorrow">🟠 明天</span>';
+    if (diffDays <= 7) return `<span class="tag soon">🔔 ${diffDays} 天後</span>`;
+    return `<span class="tag">📅 ${diffDays} 天後</span>`;
+  }
+
+  function formatUtcCompact(ts) {
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, '0');
+    return (
+      d.getUTCFullYear() +
+      pad(d.getUTCMonth() + 1) +
+      pad(d.getUTCDate()) +
+      'T' +
+      pad(d.getUTCHours()) +
+      pad(d.getUTCMinutes()) +
+      pad(d.getUTCSeconds()) +
+      'Z'
+    );
+  }
+
+  function formatYmdCompact(ymdStr, fallbackTs) {
+    const m = String(ymdStr || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[1] + m[2] + m[3];
+    const d = new Date(fallbackTs || Date.now());
+    const pad = (n) => String(n).padStart(2, '0');
+    return String(d.getFullYear()) + pad(d.getMonth() + 1) + pad(d.getDate());
+  }
+
+  function buildGoogleCalendarAddUrl(item) {
+    const title = String(item.title || '').trim();
+    const location = String(item.location || '').trim();
+    const details = String(item.description || item.note || '定德佛堂活動提醒').trim();
+
+    let datesParam = '';
+    if (item.all_day) {
+      const sYmd = formatYmdCompact(item.start_at, item.start_ts);
+      const eYmd = formatYmdCompact(item.end_at, (item.start_ts || Date.now()) + 86400000);
+      datesParam = `${sYmd}/${eYmd}`;
+    } else {
+      const sTs = item.start_ts || Date.now();
+      const eTs = (item.end_ts && item.end_ts > sTs) ? item.end_ts : (sTs + 3600000);
+      datesParam = `${formatUtcCompact(sTs)}/${formatUtcCompact(eTs)}`;
+    }
+
+    const qs = new URLSearchParams({
+      action: 'TEMPLATE',
+      text: title,
+      dates: datesParam,
+      location: location,
+      details: details,
+      ctz: 'Asia/Taipei'
+    });
+    return 'https://calendar.google.com/calendar/render?' + qs.toString();
+  }
+
+  function escapeIcsField(s) {
+    return String(s || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/;/g, '\\;')
+      .replace(/,/g, '\\,')
+      .replace(/\r?\n/g, '\\n');
+  }
+
+  function downloadSingleIcs(item) {
+    const nowStamp = formatUtcCompact(Date.now());
+    const uid = (item.cal_event_id || item.event_id || ('ev_' + Date.now())) + '@dingde-app';
+    let dtStartLine, dtEndLine;
+
+    if (item.all_day) {
+      const sYmd = formatYmdCompact(item.start_at, item.start_ts);
+      const eYmd = formatYmdCompact(item.end_at, (item.start_ts || Date.now()) + 86400000);
+      dtStartLine = `DTSTART;VALUE=DATE:${sYmd}`;
+      dtEndLine = `DTEND;VALUE=DATE:${eYmd}`;
+    } else {
+      const sTs = item.start_ts || Date.now();
+      const eTs = (item.end_ts && item.end_ts > sTs) ? item.end_ts : (sTs + 3600000);
+      dtStartLine = `DTSTART:${formatUtcCompact(sTs)}`;
+      dtEndLine = `DTEND:${formatUtcCompact(eTs)}`;
+    }
+
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Dingde Temple//Activity App//ZH',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH',
+      'BEGIN:VEVENT',
+      `UID:${escapeIcsField(uid)}`,
+      `DTSTAMP:${nowStamp}`,
+      dtStartLine,
+      dtEndLine,
+      `SUMMARY:${escapeIcsField(item.title || '定德佛堂活動')}`,
+      `LOCATION:${escapeIcsField(item.location || '')}`,
+      `DESCRIPTION:${escapeIcsField(item.description || item.note || '定德佛堂活動提醒')}`,
+      'BEGIN:VALARM',
+      'TRIGGER:-P1D',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:明天活動提醒：${escapeIcsField(item.title || '')}`,
+      'END:VALARM',
+      'BEGIN:VALARM',
+      'TRIGGER:-PT1H',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:1小時後活動：${escapeIcsField(item.title || '')}`,
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR'
+    ];
+
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = String(item.title || 'event').replace(/[\\/:*?"<>|]/g, '_').slice(0, 30);
+    a.download = `${safeName}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast('📥 已產生日曆提醒檔，點開即可加入手機行事曆！', 3200);
+  }
+
+  function formatCalTimeLine(item) {
+    if (item.all_day) {
+      return item.end_date_zh
+        ? `${item.start_date_zh} ~ ${item.end_date_zh}（全天）`
+        : `${item.start_date_zh}（全天）`;
+    }
+    return `${item.start_date_zh} ${item.start_time} ~ ${item.end_date_zh} ${item.end_time}`;
+  }
+
+  function openCalendarReminderModal(item) {
+    const gcalUrl = buildGoogleCalendarAddUrl(item);
+    openModal(`
+      <h3 class="modal-title">⏰ 加到手機日曆提醒</h3>
+      <div class="modal-body">
+        將這場活動加入您的手機行事曆，活動前手機就會自動跳通知提醒您！
+        <div class="modal-highlight">
+          <div style="font-weight:800;font-size:18px;margin-bottom:4px;">${esc(item.title)}</div>
+          <div style="font-size:15px;">${esc(formatCalTimeLine(item))}</div>
+          ${item.location ? `<div style="font-size:15px;">地點：${esc(item.location)}</div>` : ''}
+        </div>
+      </div>
+      <div class="btn-stack" style="margin-top:0;">
+        <a class="btn blue sm" href="${esc(gcalUrl)}" target="_blank" rel="noopener">📆 加入 Google 日曆（推薦 Android / 通用）</a>
+        <button type="button" class="btn teal sm" id="modal-dl-ics">🍎 加入 iPhone / Apple 日曆（含前1天＆1小時鬧鐘）</button>
+        <button type="button" class="btn outline sm" id="modal-rem-close">關閉</button>
+      </div>
+    `);
+    document.getElementById('modal-dl-ics').onclick = () => {
+      downloadSingleIcs(item);
+    };
+    document.getElementById('modal-rem-close').onclick = closeModal;
+  }
+
+  /* ========================
+   * 動作：行事曆獨立報名／取消／看名單
+   * ======================== */
+  function findCalItem(calEventId) {
+    return (
+      state.calendarItems.find((x) => x.cal_event_id === calEventId) ||
+      state.myCalendarEvents.find((x) => x.cal_event_id === calEventId) ||
+      null
+    );
+  }
+
+  function promptCalSignup(calEventId) {
+    const item = findCalItem(calEventId);
+    if (!item) return;
+
+    openModal(`
+      <h3 class="modal-title">📌 確認參加並加入提醒</h3>
+      <div class="modal-body">
+        確定要以 <strong>${esc(state.userName)}</strong> 加入此行事曆行程嗎？<br/>
+        <span style="font-size:15px;color:var(--text-muted);">加入後會顯示在您的主頁提醒清單，並同步記錄至行事曆參加名單。</span>
+        <div class="modal-highlight">
+          <div style="font-weight:800;font-size:19px;margin-bottom:4px;">📅 ${esc(item.title)}</div>
+          <div style="font-size:16px;">時間：${esc(formatCalTimeLine(item))}</div>
+          ${item.location ? `<div style="font-size:16px;">地點：${esc(item.location)}</div>` : ''}
+        </div>
+        <div class="field" style="margin-top:12px;margin-bottom:0;">
+          <label class="field-label" for="cal-remark-input" style="font-size:16px;">備註（選填）</label>
+          <input id="cal-remark-input" type="text" maxlength="60" placeholder="例如：會提早到、開車共乘"/>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn outline sm" id="cal-join-no">先不要</button>
+        <button type="button" class="btn green sm" id="cal-join-yes">✅ 確定參加</button>
+      </div>
+    `);
+
+    document.getElementById('cal-join-no').onclick = closeModal;
+    document.getElementById('cal-join-yes').onclick = async () => {
+      const btn = document.getElementById('cal-join-yes');
+      const remark = document.getElementById('cal-remark-input').value.trim();
+      btn.disabled = true;
+      btn.textContent = '加入中…';
+      try {
+        const res = await apiPost({
+          action: 'calendar_signup',
+          cal_event_id: item.cal_event_id,
+          title: item.title,
+          start_at: item.start_at,
+          end_at: item.end_at,
+          all_day: !!item.all_day,
+          location: item.location || '',
+          user_names: [state.userName],
+          remark
+        });
+        if (res.ok) {
+          // 同步更新前端快取
+          item.is_registered = true;
+          item.count = res.count;
+          item.participants = res.participants || [];
+          item.my_remark = remark;
+          await loadBootstrap(true);
+          if (state.view === 'calendar') render();
+
+          // 成功後立刻提供「順便加到手機日曆鬧鐘」
+          openModal(`
+            <div class="result-box success" style="margin-bottom:14px;padding:14px;">
+              <div class="result-title" style="font-size:22px;">✅ 已加入提醒與名單</div>
+              <div>已將「${esc(item.title)}」加入您的主頁提醒清單！</div>
+            </div>
+            <div class="modal-body" style="font-size:16px;margin-bottom:14px;">
+              要不要順便把這場行程加進手機日曆，讓手機在活動前響鈴提醒您？
+            </div>
+            <div class="btn-stack" style="margin-top:0;">
+              <button type="button" class="btn teal sm" id="post-join-rem">⏰ 順便加到手機日曆提醒</button>
+              <button type="button" class="btn outline sm" id="post-join-done">不用了，完成</button>
+            </div>
+          `);
+          document.getElementById('post-join-rem').onclick = () => openCalendarReminderModal(item);
+          document.getElementById('post-join-done').onclick = closeModal;
+        } else {
+          closeModal();
+          showToast('❌ ' + (res.message || '加入失敗'), 3800);
+        }
+      } catch (err) {
+        closeModal();
+        showToast('❌ 加入失敗：' + err.message, 3800);
+      }
+    };
+  }
+
+  function promptCalCancel(calEventId, targetName, onAfter) {
+    const item = findCalItem(calEventId);
+    const title = item ? item.title : calEventId;
+    const uname = targetName || state.userName;
+
+    openModal(`
+      <h3 class="modal-title">取消行事曆參加</h3>
+      <div class="modal-body">
+        確定要取消 <strong>${esc(uname)}</strong> 在「${esc(title)}」的參加與提醒嗎？
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn outline sm" id="cal-can-no">返回</button>
+        <button type="button" class="btn danger sm" id="cal-can-yes">確定取消</button>
+      </div>
+    `);
+
+    document.getElementById('cal-can-no').onclick = closeModal;
+    document.getElementById('cal-can-yes').onclick = async () => {
+      const btn = document.getElementById('cal-can-yes');
+      btn.disabled = true;
+      btn.textContent = '處理中…';
+      try {
+        const res = await apiPost({
+          action: 'calendar_cancel',
+          cal_event_id: calEventId,
+          user_name: uname,
+          reason: ''
+        });
+        closeModal();
+        if (res.ok) {
+          const foundInCal = state.calendarItems.find((x) => x.cal_event_id === calEventId);
+          if (foundInCal) {
+            foundInCal.count = res.count;
+            foundInCal.participants = res.participants || [];
+            if (uname === state.userName) foundInCal.is_registered = false;
+          }
+          showToast('✅ 已取消 ' + res.user_name + ' 的參加');
+          await loadBootstrap(true);
+          if (typeof onAfter === 'function') onAfter();
+        } else {
+          showToast('❌ ' + (res.message || '取消失敗'), 3500);
+        }
+      } catch (err) {
+        closeModal();
+        showToast('❌ 取消失敗：' + err.message, 3500);
+      }
+    };
+  }
+
+  function openCalParticipantsModal(calEventId) {
+    const item = findCalItem(calEventId);
+    if (!item) return;
+    const parts = Array.isArray(item.participants) ? item.participants : [];
+
+    const listHtml = parts.length > 0
+      ? parts.map((p, idx) => `
+          <div class="participant-row">
+            <div>
+              <strong>${idx + 1}. ${esc(p.user_name)}</strong>
+              ${p.remark ? `<div style="font-size:14px;color:var(--text-muted);">💬 ${esc(p.remark)}</div>` : ''}
+            </div>
+            <button type="button" class="btn outline-danger sm" style="width:auto;min-height:34px;padding:4px 10px;font-size:13px;" data-cal-del="${esc(p.user_name)}">取消</button>
+          </div>
+        `).join('')
+      : `<div style="text-align:center;color:var(--text-muted);padding:12px 0;">目前尚無人登記參加</div>`;
+
+    openModal(`
+      <h3 class="modal-title">👥 參加名單（${parts.length} 人）</h3>
+      <div class="modal-body" style="margin-bottom:10px;">
+        <div style="font-weight:700;font-size:17px;">📅 ${esc(item.title)}</div>
+        <div style="font-size:14px;color:var(--text-muted);">${esc(formatCalTimeLine(item))}</div>
+        <div class="modal-scroll-list">${listHtml}</div>
+
+        <form id="cal-proxy-form" style="margin-top:12px;">
+          <div class="field" style="margin-bottom:8px;">
+            <label class="field-label" style="font-size:16px;" for="cal-proxy-names">幫親友／多人加入名單</label>
+            <input id="cal-proxy-names" type="text" placeholder="輸入姓名（多位請用空白隔開）" required/>
+          </div>
+          <div class="field" style="margin-bottom:8px;">
+            <input id="cal-proxy-remark" type="text" placeholder="備註（選填）" maxlength="60"/>
+          </div>
+          <button type="submit" class="btn green sm" id="cal-proxy-submit">+ 加入參加名單</button>
+        </form>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn blue sm" id="cal-copy-list">📋 複製名單</button>
+        <button type="button" class="btn outline sm" id="cal-parts-close">關閉</button>
+      </div>
+    `);
+
+    document.getElementById('cal-parts-close').onclick = closeModal;
+    document.getElementById('cal-copy-list').onclick = () => {
+      const header = `📅 ${item.title}\n⏰ ${formatCalTimeLine(item)}${item.location ? '\n📍 ' + item.location : ''}\n共 ${parts.length} 人參加：\n`;
+      const body = parts.map((p, i) => `${i + 1}. ${p.user_name}${p.remark ? '（' + p.remark + '）' : ''}`).join('\n');
+      copyToClipboard(header + (body || '（尚無人登記）'), '✅ 已複製參加名單，可直接貼到 LINE');
+    };
+
+    $modalRoot.querySelectorAll('[data-cal-del]').forEach((btn) => {
+      btn.onclick = () => {
+        const nm = btn.getAttribute('data-cal-del');
+        promptCalCancel(calEventId, nm, () => openCalParticipantsModal(calEventId));
+      };
+    });
+
+    document.getElementById('cal-proxy-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const namesVal = document.getElementById('cal-proxy-names').value.trim();
+      const remarkVal = document.getElementById('cal-proxy-remark').value.trim();
+      if (!namesVal) return;
+      const btn = document.getElementById('cal-proxy-submit');
+      btn.disabled = true;
+      btn.textContent = '加入中…';
+      try {
+        const res = await apiPost({
+          action: 'calendar_signup',
+          cal_event_id: item.cal_event_id,
+          title: item.title,
+          start_at: item.start_at,
+          end_at: item.end_at,
+          all_day: !!item.all_day,
+          location: item.location || '',
+          user_names: namesVal,
+          remark: remarkVal
+        });
+        if (res.ok) {
+          item.count = res.count;
+          item.participants = res.participants || [];
+          if ((res.added || []).includes(state.userName)) item.is_registered = true;
+          showToast('✅ 已新增：' + (res.added || []).join('、'));
+          await loadBootstrap(true);
+          openCalParticipantsModal(calEventId);
+        } else {
+          showToast('❌ ' + (res.message || '加入失敗'), 3500);
+          btn.disabled = false;
+          btn.textContent = '+ 加入參加名單';
+        }
+      } catch (err) {
+        showToast('❌ 加入失敗：' + err.message, 3500);
+        btn.disabled = false;
+        btn.textContent = '+ 加入參加名單';
+      }
     };
   }
 
@@ -495,11 +942,12 @@
       return;
     }
 
-    const isMainTab = state.view === 'home' || state.view === 'catalog';
+    const isMainTab = state.view === 'home' || state.view === 'catalog' || state.view === 'calendar';
     $topBar.classList.remove('hidden');
 
     let titleText = CONFIG.APP_NAME || '定德佛堂活動報名';
     if (state.view === 'catalog') titleText = '活動列表';
+    else if (state.view === 'calendar') titleText = '佛堂行事曆';
     else if (state.view === 'signup') titleText = state.signupMode === 'proxy' ? '幫親友／多人報名' : '填寫調查並報名';
     else if (state.view === 'list') titleText = '報名名單';
     else if (state.view === 'agenda') titleText = '活動流程 / 人員安排';
@@ -538,6 +986,8 @@
         await loadListData(state.selectedEventId, true);
       } else if (state.view === 'agenda' && state.selectedEventId) {
         await loadAgendaData(state.selectedEventId, true);
+      } else if (state.view === 'calendar') {
+        await loadCalendarData(true, true);
       } else {
         await loadBootstrap(false);
       }
@@ -547,18 +997,24 @@
       $bottomNav.classList.remove('hidden');
       $main.classList.remove('no-nav');
       const openCount = state.events.filter((e) => e.status && e.status.code === 'open').length;
+      const myTotalCount = state.myEvents.length + state.myCalendarEvents.length;
       $bottomNav.innerHTML = `
         <button type="button" class="nav-tab ${state.view === 'home' ? 'active' : ''}" id="tab-home">
           <span class="nav-icon">🏠</span>
-          <span>我的活動${state.myEvents.length > 0 ? `<span class="nav-badge">${state.myEvents.length}</span>` : ''}</span>
+          <span>我的活動${myTotalCount > 0 ? `<span class="nav-badge">${myTotalCount}</span>` : ''}</span>
         </button>
         <button type="button" class="nav-tab ${state.view === 'catalog' ? 'active' : ''}" id="tab-catalog">
           <span class="nav-icon">📋</span>
           <span>活動列表${openCount > 0 ? `<span class="nav-badge">${openCount}</span>` : ''}</span>
         </button>
+        <button type="button" class="nav-tab ${state.view === 'calendar' ? 'active' : ''}" id="tab-calendar">
+          <span class="nav-icon">📅</span>
+          <span>行事曆</span>
+        </button>
       `;
       document.getElementById('tab-home').onclick = () => go('home');
       document.getElementById('tab-catalog').onclick = () => go('catalog');
+      document.getElementById('tab-calendar').onclick = () => go('calendar');
     } else {
       $bottomNav.classList.add('hidden');
       $main.classList.add('no-nav');
@@ -684,6 +1140,7 @@
 
               <div class="tags-row">
                 <span class="tag registered">✅ 已報名</span>
+                ${getCountdownTagHtml(ev.start_ts, ev.end_ts)}
                 ${myReg.driving ? `<span class="tag open">🚙 開車</span>` : ''}
                 ${ev.status && ev.status.used !== undefined ? `<span class="tag">目前 ${ev.status.used} 人${ev.capacity ? ' / 上限 ' + ev.capacity : ''}</span>` : ''}
               </div>
@@ -708,20 +1165,51 @@
                 <button type="button" class="btn orange sm" data-action="agenda" data-id="${esc(ev.event_id)}">📑 活動流程</button>
               </div>
               <div class="btn-row" style="margin-top:8px;">
-                ${ev.status && ev.status.code === 'open'
-                  ? `<button type="button" class="btn outline-primary sm" data-action="proxy" data-id="${esc(ev.event_id)}">👥 幫親友報名</button>`
-                  : `<div></div>`
-                }
+                <button type="button" class="btn outline-teal sm" data-action="remind-ev" data-id="${esc(ev.event_id)}">⏰ 加手機日曆</button>
                 <button type="button" class="btn outline-danger sm" data-action="cancel-self" data-id="${esc(ev.event_id)}">✕ 取消報名</button>
               </div>
+              ${ev.status && ev.status.code === 'open'
+                ? `<div style="margin-top:8px;"><button type="button" class="btn outline-primary sm" data-action="proxy" data-id="${esc(ev.event_id)}">👥 幫親友／多人報名</button></div>`
+                : ''
+              }
             </article>
           `;
         }).join('')
       : `
         <div class="empty-state">
-          <div class="empty-emoji">📅</div>
-          <div style="font-size:20px;font-weight:700;color:var(--text);margin-bottom:6px;">目前沒有尚未結束的已報名活動</div>
-          <div style="font-size:16px;">點上方或下方「前往活動列表」即可快速報名近期活動！</div>
+          <div class="empty-emoji">🌸</div>
+          <div style="font-size:19px;font-weight:700;color:var(--text);margin-bottom:6px;">目前沒有尚未結束的正式報名活動</div>
+          <div style="font-size:16px;">點上方「活動列表」即可一鍵報名近期活動！</div>
+        </div>
+      `;
+
+    const myCalCardsHtml = state.myCalendarEvents.length > 0
+      ? state.myCalendarEvents.map((item) => `
+          <article class="card card-calendar card-cal-item is-joined">
+            <div class="ev-title">📅 ${esc(item.title)}</div>
+            <div class="tags-row">
+              <span class="tag cal-badge">🔔 行事曆提醒</span>
+              ${getCountdownTagHtml(item.start_ts, item.end_ts)}
+              <span class="tag">👥 ${item.count || 1} 人參加</span>
+            </div>
+            <div class="ev-meta">時間：${esc(formatCalTimeLine(item))}</div>
+            ${item.location ? `<div class="ev-meta">地點：${esc(item.location)}</div>` : ''}
+            ${item.my_remark ? `<div class="my-reg-box"><strong>我的備註：</strong>${esc(item.my_remark)}</div>` : ''}
+
+            <div class="btn-row">
+              <button type="button" class="btn teal sm" data-cal-action="remind" data-cid="${esc(item.cal_event_id)}">⏰ 加手機日曆</button>
+              <button type="button" class="btn blue sm" data-cal-action="parts" data-cid="${esc(item.cal_event_id)}">👥 名單（${item.count || 1}）</button>
+            </div>
+            <div style="margin-top:8px;">
+              <button type="button" class="btn outline-danger sm" data-cal-action="cancel" data-cid="${esc(item.cal_event_id)}">✕ 取消參加與提醒</button>
+            </div>
+          </article>
+        `).join('')
+      : `
+        <div class="empty-state" style="padding:20px 14px;">
+          <div style="font-size:17px;font-weight:700;color:var(--text);margin-bottom:6px;">尚未從佛堂行事曆加入任何提醒</div>
+          <div style="font-size:15px;margin-bottom:12px;">看到行事曆上想參加的班會或法會，按一下即可加入這裡的提醒清單！</div>
+          <button type="button" class="btn teal sm" style="width:auto;" id="btn-empty-go-cal">📅 瀏覽佛堂行事曆</button>
         </div>
       `;
 
@@ -736,24 +1224,36 @@
       `
       : '';
 
+    const totalUpcoming = state.myEvents.length + state.myCalendarEvents.length;
+
     $main.innerHTML = `
       <section class="hero-card">
         <h2 class="hero-greeting">👋 ${esc(state.userName)}，您好！</h2>
         <p class="hero-sub">
-          ${state.myEvents.length > 0
-            ? `您近期有 <strong>${state.myEvents.length}</strong> 場尚未結束的已報名活動`
+          ${totalUpcoming > 0
+            ? `您近期共有 <strong>${state.myEvents.length}</strong> 場正式活動、<strong>${state.myCalendarEvents.length}</strong> 場行事曆提醒`
             : `目前有 <strong>${openCount}</strong> 場開放報名中的活動`
           }
         </p>
-        <button type="button" class="btn" id="btn-go-catalog">
-          📋 前往活動列表（我要報名）
-        </button>
+        <div class="btn-stack" style="margin-top:0;">
+          <button type="button" class="btn" id="btn-go-catalog">
+            📋 前往活動列表（正式報名）
+          </button>
+          <button type="button" class="btn teal sm" id="btn-go-calendar">
+            📅 瀏覽佛堂行事曆（看行程／加提醒）
+          </button>
+        </div>
       </section>
 
       <div class="section-header">
-        <h2 class="section-title">我近期報名的活動</h2>
+        <h2 class="section-title">🌸 我近期報名的活動</h2>
       </div>
       ${myCardsHtml}
+
+      <div class="section-header">
+        <h2 class="section-title">🔔 我的行事曆提醒</h2>
+      </div>
+      ${myCalCardsHtml}
 
       ${linksHtml}
       ${renderInstallBannerHtml()}
@@ -764,6 +1264,9 @@
     `;
 
     document.getElementById('btn-go-catalog').onclick = () => go('catalog');
+    document.getElementById('btn-go-calendar').onclick = () => go('calendar');
+    const emptyGoCal = document.getElementById('btn-empty-go-cal');
+    if (emptyGoCal) emptyGoCal.onclick = () => go('calendar');
     document.getElementById('btn-admin').onclick = openAdminPage;
 
     $main.querySelectorAll('[data-action]').forEach((btn) => {
@@ -774,6 +1277,21 @@
         else if (act === 'agenda') go('agenda', { eventId: eid, force: true });
         else if (act === 'proxy') go('signup', { eventId: eid, signupMode: 'proxy' });
         else if (act === 'cancel-self') promptCancelRegistration(eid, state.userName);
+        else if (act === 'remind-ev') {
+          const evObj = findEvent(eid);
+          if (evObj) openCalendarReminderModal(evObj);
+        }
+      };
+    });
+
+    $main.querySelectorAll('[data-cal-action]').forEach((btn) => {
+      const act = btn.getAttribute('data-cal-action');
+      const cid = btn.getAttribute('data-cid');
+      btn.onclick = () => {
+        const item = findCalItem(cid);
+        if (act === 'remind' && item) openCalendarReminderModal(item);
+        else if (act === 'parts') openCalParticipantsModal(cid);
+        else if (act === 'cancel') promptCalCancel(cid, state.userName);
       };
     });
 
@@ -1634,6 +2152,159 @@
   }
 
   /* ========================
+   * 渲染：佛堂行事曆分頁（獨立清單）
+   * ======================== */
+  function renderCalendar() {
+    if (state.calendarLoading && state.calendarItems.length === 0) {
+      $main.innerHTML = `<div class="loading-box"><div class="spinner"></div>正在讀取定德佛堂行事曆（未來 90 天）…</div>`;
+      return;
+    }
+
+    if (state.calendarError) {
+      $main.innerHTML = `
+        <div class="result-box error">
+          <div class="result-title">讀取行事曆失敗</div>
+          <div style="margin-top:6px;">${esc(state.calendarError)}</div>
+        </div>
+        <div class="btn-stack">
+          <button type="button" class="btn" id="btn-retry-cal">重新載入</button>
+          ${state.calendarEmbedUrl ? `<a class="btn outline" href="${esc(state.calendarEmbedUrl)}" target="_blank" rel="noopener">📆 先直接開啟 Google 月曆檢視</a>` : ''}
+        </div>
+      `;
+      document.getElementById('btn-retry-cal').onclick = () => loadCalendarData(true, true);
+      return;
+    }
+
+    const months = [];
+    state.calendarItems.forEach((it) => {
+      if (it.month_key && !months.includes(it.month_key)) months.push(it.month_key);
+    });
+    if (state.calendarMonthFilter !== 'ALL' && !months.includes(state.calendarMonthFilter)) {
+      state.calendarMonthFilter = 'ALL';
+    }
+
+    function buildCalendarCardsHtml() {
+      const kw = state.calendarSearch.trim().toLowerCase();
+      const filtered = state.calendarItems.filter((it) => {
+        if (state.calendarMonthFilter !== 'ALL' && it.month_key !== state.calendarMonthFilter) return false;
+        if (kw) {
+          const hay = `${it.title} ${it.location} ${it.description}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        return `
+          <div class="empty-state">
+            <div class="empty-emoji">🔍</div>
+            <div style="font-size:19px;font-weight:700;color:var(--text);">找不到符合條件的行事曆行程</div>
+          </div>
+        `;
+      }
+
+      return filtered.map((item) => `
+          <article class="card card-cal-item ${item.is_registered ? 'is-joined' : ''}">
+            <div class="ev-title">📅 ${esc(item.title)}</div>
+
+            <div class="tags-row">
+              ${item.is_registered ? `<span class="tag registered">✅ 已加入提醒與名單</span>` : ''}
+              ${getCountdownTagHtml(item.start_ts, item.end_ts)}
+              ${item.all_day ? `<span class="tag cal-badge">全天</span>` : ''}
+              <span class="tag">👥 已有 ${item.count || 0} 人參加</span>
+            </div>
+
+            <div class="ev-meta">時間：${esc(formatCalTimeLine(item))}</div>
+            ${item.location ? `<div class="ev-meta">地點：${esc(item.location)}</div>` : ''}
+            ${item.description && item.description !== item.title ? `<div class="ev-note">${esc(item.description)}</div>` : ''}
+
+            ${item.is_registered ? `
+              <div class="btn-row">
+                <button type="button" class="btn teal sm" data-cal-act="remind" data-cid="${esc(item.cal_event_id)}">⏰ 加手機日曆</button>
+                <button type="button" class="btn outline-danger sm" data-cal-act="cancel" data-cid="${esc(item.cal_event_id)}">✕ 取消參加</button>
+              </div>
+            ` : `
+              <div class="btn-stack" style="margin-top:10px;">
+                <button type="button" class="btn green" data-cal-act="join" data-cid="${esc(item.cal_event_id)}">📌 我要參加 / 加入提醒（${esc(state.userName)}）</button>
+              </div>
+            `}
+
+            <div class="btn-row" style="margin-top:8px;">
+              <button type="button" class="btn blue sm" data-cal-act="parts" data-cid="${esc(item.cal_event_id)}">👥 參加名單（${item.count || 0}） / 幫親友加</button>
+              ${!item.is_registered
+                ? `<button type="button" class="btn outline-teal sm" data-cal-act="remind" data-cid="${esc(item.cal_event_id)}">⏰ 僅加手機日曆</button>`
+                : `<div></div>`
+              }
+            </div>
+          </article>
+        `).join('');
+    }
+
+    function bindCalendarCardActions(container) {
+      container.querySelectorAll('[data-cal-act]').forEach((btn) => {
+        const act = btn.getAttribute('data-cal-act');
+        const cid = btn.getAttribute('data-cid');
+        btn.onclick = () => {
+          const item = findCalItem(cid);
+          if (act === 'join') promptCalSignup(cid);
+          else if (act === 'cancel') promptCalCancel(cid, state.userName, () => render());
+          else if (act === 'parts') openCalParticipantsModal(cid);
+          else if (act === 'remind' && item) openCalendarReminderModal(item);
+        };
+      });
+    }
+
+    const pillsHtml = [
+      `<button type="button" class="pill-btn ${state.calendarMonthFilter === 'ALL' ? 'active' : ''}" data-month="ALL">全部（${state.calendarItems.length}）</button>`,
+      ...months.map((m) => {
+        const cnt = state.calendarItems.filter((x) => x.month_key === m).length;
+        return `<button type="button" class="pill-btn ${state.calendarMonthFilter === m ? 'active' : ''}" data-month="${esc(m)}">${esc(m)}（${cnt}）</button>`;
+      })
+    ].join('');
+
+    $main.innerHTML = `
+      <div class="cal-toolbar">
+        <div class="field" style="margin-bottom:10px;">
+          <input id="cal-search-input" type="text" value="${esc(state.calendarSearch)}" placeholder="🔍 搜尋行程（例如：法會、班會、義工）"/>
+        </div>
+        <div class="filter-pills">${pillsHtml}</div>
+        <div class="cal-sub-links">
+          ${state.calendarEmbedUrl ? `<a href="${esc(state.calendarEmbedUrl)}" target="_blank" rel="noopener">📆 Google 月曆檢視</a>` : ''}
+          ${state.calendarIcsUrl ? `<a href="${esc(state.calendarIcsUrl)}" target="_blank" rel="noopener">📥 訂閱整份日曆 (.ics)</a>` : ''}
+        </div>
+      </div>
+
+      <div id="cal-cards-container">${buildCalendarCardsHtml()}</div>
+    `;
+
+    const cardsContainer = document.getElementById('cal-cards-container');
+    bindCalendarCardActions(cardsContainer);
+
+    const searchInput = document.getElementById('cal-search-input');
+    let composing = false;
+    searchInput.addEventListener('compositionstart', () => { composing = true; });
+    searchInput.addEventListener('compositionend', (e) => {
+      composing = false;
+      state.calendarSearch = e.target.value;
+      cardsContainer.innerHTML = buildCalendarCardsHtml();
+      bindCalendarCardActions(cardsContainer);
+    });
+    searchInput.addEventListener('input', (e) => {
+      if (composing) return;
+      state.calendarSearch = e.target.value;
+      cardsContainer.innerHTML = buildCalendarCardsHtml();
+      bindCalendarCardActions(cardsContainer);
+    });
+
+    $main.querySelectorAll('[data-month]').forEach((btn) => {
+      btn.onclick = () => {
+        state.calendarMonthFilter = btn.getAttribute('data-month');
+        render();
+      };
+    });
+  }
+
+  /* ========================
    * 主渲染分派
    * ======================== */
   function render() {
@@ -1642,6 +2313,7 @@
       case 'onboarding': renderOnboarding(); break;
       case 'home':       renderHome(); break;
       case 'catalog':    renderCatalog(); break;
+      case 'calendar':   renderCalendar(); break;
       case 'signup':     renderSignup(); break;
       case 'list':       renderList(); break;
       case 'agenda':     renderAgenda(); break;
@@ -1681,6 +2353,8 @@
       }
     } else if (dl.view === 'catalog') {
       go('catalog');
+    } else if (dl.view === 'calendar') {
+      go('calendar');
     }
   }
 
