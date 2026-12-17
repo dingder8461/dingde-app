@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dingde-reg-pwa-v4';
+const CACHE_NAME = 'dingde-reg-pwa-v5';
 const APP_SHELL = [
   './',
   './index.html',

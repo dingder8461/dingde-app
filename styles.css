@@ -932,3 +932,10 @@ textarea {
   margin-top: 20px;
   padding-top: 10px;
 }
+
+.app-meta-footer {
+  text-align: center;
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--text-muted);
+}

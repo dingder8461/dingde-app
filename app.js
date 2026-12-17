@@ -29,6 +29,9 @@
     calendarIcsUrl: '',
     links: [],
     baseUrl: API_URL,
+    usageCount: null,
+    visitCounted: false,
+    serverVersion: '',
     listCache: {},   // eventId -> api=list response
     agendaCache: {}, // eventId -> api=agenda response
     deferredPrompt: null,
@@ -150,14 +153,19 @@
       render();
     }
     try {
+      const shouldCount = !state.visitCounted;
       const data = await apiGet({
         api: 'bootstrap',
-        user_name: state.userName
+        user_name: state.userName,
+        count_visit: shouldCount ? '1' : '0'
       });
+      if (shouldCount) state.visitCounted = true;
       state.myEvents = Array.isArray(data.my_events) ? data.my_events : [];
       state.myCalendarEvents = Array.isArray(data.my_calendar_events) ? data.my_calendar_events : [];
       state.events = Array.isArray(data.events) ? data.events : [];
       state.links = Array.isArray(data.links) ? data.links : [];
+      if (typeof data.usage_count === 'number') state.usageCount = data.usage_count;
+      if (data.app_version) state.serverVersion = data.app_version;
       if (data.calendar_embed_url) state.calendarEmbedUrl = data.calendar_embed_url;
       if (data.calendar_ics_url) state.calendarIcsUrl = data.calendar_ics_url;
       if (data.base_url) state.baseUrl = data.base_url;
@@ -659,13 +667,10 @@
       const hasRemark = parts.some((p) => p.remark && String(p.remark).trim());
       let body = '';
       if (!hasRemark) {
-        const grouped = [];
-        for (let i = 0; i < parts.length; i += 3) {
-          grouped.push(
-            parts.slice(i, i + 3).map((p, j) => `${i + j + 1}.${p.user_name}`).join('　')
-          );
-        }
-        body = grouped.join('\n');
+        body = formatCompactNameLines(
+          parts.map((p, i) => ({ num: i + 1, name: String(p.user_name || '').trim() })),
+          3
+        );
       } else {
         body = parts.map((p, i) => `${i + 1}. ${p.user_name}${p.remark ? '（' + p.remark + '）' : ''}`).join('\n');
       }
@@ -846,8 +851,34 @@
   }
 
   /* ========================
-   * LINE 文字組裝（沿用並強化原 list.html 邏輯）
+   * LINE 文字組裝（半形空格、3 位一排、超過 3 字自動換行）
    * ======================== */
+  function formatCompactNameLines(items, perLine) {
+    const lines = [];
+    let buf = [];
+    const limit = perLine || 3;
+    items.forEach((it) => {
+      const baseName = String(it.name || '').replace(/\s*🚙$/, '').trim();
+      const isLong = Array.from(baseName).length > 3;
+      const token = `${it.num}.${it.name}`;
+      if (isLong) {
+        if (buf.length > 0) {
+          lines.push(buf.join(' '));
+          buf = [];
+        }
+        lines.push(token);
+      } else {
+        buf.push(token);
+        if (buf.length >= limit) {
+          lines.push(buf.join(' '));
+          buf = [];
+        }
+      }
+    });
+    if (buf.length > 0) lines.push(buf.join(' '));
+    return lines.join('\n');
+  }
+
   function buildLINEText(data, options) {
     const { includeNote = false, includeRemark = false, includePoll = false } = options || {};
     const ev = data.ev || {};
@@ -912,13 +943,7 @@
 
     let listBody = '';
     if (!hasPerRowDetail) {
-      const grouped = [];
-      for (let i = 0; i < rowItems.length; i += PER_LINE) {
-        grouped.push(
-          rowItems.slice(i, i + PER_LINE).map((it) => `${it.num}.${it.name}`).join('　')
-        );
-      }
-      listBody = grouped.join('\n');
+      listBody = formatCompactNameLines(rowItems, PER_LINE);
     } else {
       listBody = rowItems.map((it) => {
         let block = `${it.num}. ${it.name}`;
@@ -1290,6 +1315,10 @@
 
       <div class="footer-admin">
         <button type="button" class="btn outline sm" style="width:auto;" id="btn-admin">⚙️ 管理活動後台</button>
+      </div>
+
+      <div class="app-meta-footer">
+        版本 ${esc(CONFIG.APP_VERSION || state.serverVersion || 'v1.3')}${state.usageCount !== null ? ` ｜ 累計使用 ${state.usageCount} 次` : ''}
       </div>
     `;
 
