@@ -857,7 +857,6 @@
     const voteResults = data.vote_results || [];
 
     const headerLines = [
-      `📌 活動代碼：${ev.event_id || '-'}`,
       `🌸 活動名稱：${(ev.title || '').trim()}`,
       `⏰ 時間：${ev.start_date_zh} ${ev.start_time} ~ ${ev.end_date_zh} ${ev.end_time}`,
       `📍 地點：${ev.location || '-'}`
@@ -1165,7 +1164,6 @@
               <div class="ev-top">
                 ${ev.cover_url ? `<img class="ev-cover" src="${esc(ev.cover_url)}" alt="" onerror="this.style.display='none'"/>` : ''}
                 <div style="flex:1;min-width:0;">
-                  <div class="ev-id">${esc(ev.event_id)}</div>
                   <div class="ev-title">🌸 ${esc(ev.title)}</div>
                 </div>
               </div>
@@ -1416,7 +1414,6 @@
           <div class="ev-top">
             ${ev.cover_url ? `<img class="ev-cover" src="${esc(ev.cover_url)}" alt="" onerror="this.style.display='none'"/>` : ''}
             <div style="flex:1;min-width:0;">
-              <div class="ev-id">${esc(ev.event_id)}</div>
               <div class="ev-title">🌸 ${esc(ev.title)}</div>
             </div>
           </div>
@@ -1632,7 +1629,6 @@
 
     $main.innerHTML = `
       <div class="card">
-        <div class="ev-id">${esc(ev.event_id)}</div>
         <div class="ev-title">🌸 ${esc(ev.title)}</div>
         <div class="ev-meta" style="margin-top:8px;">
           時間：
@@ -1896,7 +1892,6 @@
 
     $main.innerHTML = `
       <div class="card">
-        <div class="ev-id">${esc(ev.event_id)}</div>
         <div class="ev-title">🌸 ${esc(ev.title)}</div>
         <div class="ev-meta" style="margin-top:8px;">
           時間：
@@ -2065,7 +2060,6 @@
     if (!state.agendaEdit) {
       $main.innerHTML = `
         <div class="card">
-          <div class="ev-id">${esc(ev.event_id)}</div>
           <div class="ev-title">🌸 ${esc(ev.title)}</div>
           <div class="ev-meta" style="margin-top:8px;">
             時間：${esc(ev.start_date_zh)} ${esc(ev.start_time)} ~ ${esc(ev.end_date_zh)} ${esc(ev.end_time)}
