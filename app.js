@@ -656,7 +656,19 @@
     document.getElementById('cal-parts-close').onclick = closeModal;
     document.getElementById('cal-copy-list').onclick = () => {
       const header = `📅 ${item.title}\n⏰ ${formatCalTimeLine(item)}${item.location ? '\n📍 ' + item.location : ''}\n共 ${parts.length} 人參加：\n`;
-      const body = parts.map((p, i) => `${i + 1}. ${p.user_name}${p.remark ? '（' + p.remark + '）' : ''}`).join('\n');
+      const hasRemark = parts.some((p) => p.remark && String(p.remark).trim());
+      let body = '';
+      if (!hasRemark) {
+        const grouped = [];
+        for (let i = 0; i < parts.length; i += 3) {
+          grouped.push(
+            parts.slice(i, i + 3).map((p, j) => `${i + j + 1}.${p.user_name}`).join('　')
+          );
+        }
+        body = grouped.join('\n');
+      } else {
+        body = parts.map((p, i) => `${i + 1}. ${p.user_name}${p.remark ? '（' + p.remark + '）' : ''}`).join('\n');
+      }
       copyToClipboard(header + (body || '（尚無人登記）'), '✅ 已複製參加名單，可直接貼到 LINE');
     };
 
@@ -876,11 +888,13 @@
       segments.push(pollText);
     }
 
+    const PER_LINE = 3;
     const totalLine = `總人數（pax）：${total}`;
-    const bodyLines = rows.map((r, idx) => {
-      let block = `${idx + 1}. ${r.user_name || ''}`;
+    let hasPerRowDetail = false;
+    const rowItems = rows.map((r, idx) => {
+      const details = [];
       if (includeRemark && r.remark && String(r.remark).trim()) {
-        block += `\n- 備註：${String(r.remark).trim()}`;
+        details.push(`- 備註：${String(r.remark).trim()}`);
       }
       if (includePoll && r.extra_text && String(r.extra_text).trim() !== '') {
         const extras = String(r.extra_text)
@@ -889,14 +903,32 @@
           .filter(Boolean);
         extras.forEach((e) => {
           if (e !== '是否開車：是' && e !== '是否開車：否') {
-            block += `\n- ${e}`;
+            details.push(`- ${e}`);
           }
         });
       }
-      return block;
+      if (details.length > 0) hasPerRowDetail = true;
+      return { num: idx + 1, name: String(r.user_name || '').trim(), details };
     });
 
-    segments.push(totalLine + '\n\n' + bodyLines.join('\n\n'));
+    let listBody = '';
+    if (!hasPerRowDetail) {
+      const grouped = [];
+      for (let i = 0; i < rowItems.length; i += PER_LINE) {
+        grouped.push(
+          rowItems.slice(i, i + PER_LINE).map((it) => `${it.num}.${it.name}`).join('　')
+        );
+      }
+      listBody = grouped.join('\n');
+    } else {
+      listBody = rowItems.map((it) => {
+        let block = `${it.num}. ${it.name}`;
+        if (it.details.length > 0) block += '\n' + it.details.join('\n');
+        return block;
+      }).join('\n');
+    }
+
+    segments.push(totalLine + (listBody ? '\n' + listBody : ''));
 
     const signupLink = `報名：${getPwaBaseUrl()}?view=signup&event_id=${encodeURIComponent(ev.event_id || '')}`;
     segments.push(signupLink);
